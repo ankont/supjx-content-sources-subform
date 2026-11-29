@@ -1,5 +1,6 @@
 import { newContainer, newBlock, validate, serialize, MAX_BYTES, LAYOUTS, TYPES, ORDERS } from './inline.js';
 import { referenceItems as references, selectionValues, selectionIds as storedIds, valueId, usageProfile } from './usage.js';
+import { requestTokenPreview, disposeTokenPreview } from './preview-ui.js';
 
 const options = () => window.Joomla?.getOptions('plg_editorsxtd_sourcesbutton.inline', {}) || {};
 const t = key => options().i18n?.[key] || key;
@@ -21,14 +22,16 @@ function rememberExpansion(expanded) {
 }
 const filterPreferenceKey = 'supjx.sources.builder.filters.expanded';
 const pageFilterPreferences = new WeakMap();
-function preferredFilters() {
-  if (pageFilterPreferences.has(window)) return pageFilterPreferences.get(window);
-  try { return window.localStorage.getItem(filterPreferenceKey) !== 'collapsed'; }
-  catch { return true; }
+function preferredFilters(key = filterPreferenceKey) {
+  const value = pageFilterPreferences.get(window)?.get(key);
+  if (value !== undefined) return value;
+  try { return window.localStorage.getItem(key) === 'expanded'; }
+  catch { return false; }
 }
-function rememberFilters(expanded) {
-  pageFilterPreferences.set(window, expanded);
-  try { window.localStorage.setItem(filterPreferenceKey, expanded ? 'expanded' : 'collapsed'); }
+function rememberFilters(expanded, key = filterPreferenceKey) {
+  if (!pageFilterPreferences.has(window)) pageFilterPreferences.set(window, new Map());
+  pageFilterPreferences.get(window).set(key, expanded);
+  try { window.localStorage.setItem(key, expanded ? 'expanded' : 'collapsed'); }
   catch { /* Keep the preference for this page when storage is unavailable. */ }
 }
 function el(tag, className = '', text = '') {
@@ -41,9 +44,10 @@ function button(label, icon, action) {
 }
 
 export class SourcesBuilder {
-  constructor(config = null, editing = false, embedding = null) {
+  constructor(config = null, editing = false, embedding = null, presentation = () => 'site') {
     this.config = validate(structuredClone(config || newContainer()));
     this.embedding = embedding;
+    this.presentationContext = presentation;
     this.initialExpansion = preferredExpansion(); this.initializingBlocks = true;
     this.editing = editing; this.records = new Map(); this.closed = false; this.pending = 0;
     this.dialog = el(embedding ? 'div' : 'dialog', 'smartbrowser-editor sources-builder-dialog' + (embedding ? ' sources-builder-embedded' : ''));
@@ -145,6 +149,7 @@ export class SourcesBuilder {
 
   finish(value) {
     if (this.closed || this.pending) return;
+    this.closeMatches?.();
     this.closed = true;
     this.size?.destroy();
     for (const record of this.records.values()) record.collection?.destroy();
@@ -152,15 +157,67 @@ export class SourcesBuilder {
     this.dialog.remove(); this.previousFocus?.focus?.(); this.resolve?.(value);
   }
 
-  async prepareSize() {
+  async showMatches(block, trigger) {
+    if (!this.validateInputs() || this.closeMatches) return;
+    const config = { ...this.config, blocks: [block] };
+    if (config.display === 'merged') config.presentation = { ...config.presentation, title: '', limit: 0 };
+    const dialog = el('dialog', 'sources-field-preview sources-matches-preview');
+    const heading = el('h2', '', t('matchingArticles'));
+    heading.id = 'sources-matches-' + ++fieldSequence;
+    dialog.setAttribute('aria-labelledby', heading.id);
+    const header = el('header');
+    const output = el('div', 'sources-matches-output');
+    const body = el('div', 'sources-editor-token__body', t('previewLoading'));
+    body.setAttribute('aria-live', 'polite');
+    output.dataset.sourcesToken = serialize(config);
+    output.dataset.sourcesPresentation = this.presentationContext();
+    output.dataset.sourcesPreviewMode = 'matches';
+    const sizeButton = button(t('maximize'), 'expand', () => {}); sizeButton.hidden = true;
+    const controls = el('div', 'sources-builder-window-controls');
+    controls.append(sizeButton, button(t('cancel'), 'times', () => this.closeMatches?.()));
+    let collection, size;
+    this.closeMatches = () => {
+      disposeTokenPreview(output); size?.destroy(); collection?.destroy(); dialog.remove(); this.closeMatches = null; trigger.focus();
+    };
+    header.append(heading, controls);
+    dialog.addEventListener('cancel', event => { event.preventDefault(); this.closeMatches?.(); });
+    const limit = config.display === 'separate' ? block.filters.limit : 0;
+    if (limit) output.append(el('p', 'sources-matches-limit', t('matchingLimit').replace('%s', String(limit))));
+    output.append(body);
+    dialog.append(header, output); document.body.append(dialog); dialog.showModal();
+    void this.prepareSize(dialog, sizeButton, 'sources.matchesMaximized').then(result => { size = result; });
+    await requestTokenPreview(output, options(), { publish: async ({ articleIds }) => {
+      if (!Array.isArray(articleIds)) throw new Error(t('previewResponse'));
+      if (!articleIds.length) { body.textContent = t('matchingEmpty'); return; }
+      if (!window.SmartBrowser?.mountCollection) throw new Error(t('unavailable'));
+      body.replaceChildren();
+      collection = window.SmartBrowser.mountCollection(body, {
+        adapter: 'flat-articles', allowedAdapters: ['flat-articles'], allowedResourceTypes: ['article'],
+        referenceItems: true, selectedResources: true, multiple: true, homogeneous: true,
+        items: references(articleIds, 'articles').map(item => ({ ...item, selection: { ...item.selection, adapter: 'flat-articles' } })),
+        layout: 'details', readOnly: true,
+        allowAdd: false, allowReplace: false, allowRemove: false, allowOrdering: false,
+        contextActions: false, informationPanel: false, selectionUseData: 'hidden',
+        selectionColumnCatalog: 'adapter',
+        selectionVisibleColumns: ['title', 'location', 'tagPaths', 'selectionPath'],
+        viewPreferenceKey: 'supjx.sources.matches', maxSelections: 500,
+      });
+      await collection.ready;
+    } });
+    if (dialog.isConnected && !collection && (!body.textContent.trim() || body.textContent === t('previewLoading'))) body.textContent = t('matchingEmpty');
+  }
+
+  async prepareSize(dialog = this.dialog, control = this.sizeButton, preference = 'sources.builderMaximized') {
     const url = options().editorSizeUrl;
     if (!url) return;
     try {
       const { createEditorSize } = await import(url);
-      if (this.closed) return;
-      this.size = createEditorSize(this.dialog, this.sizeButton,
-        key => t(key === 'COM_SMARTBROWSER_EDITOR_RESTORE' ? 'restore' : 'maximize'), 'sources.builderMaximized');
-      this.sizeButton.hidden = false;
+      if (this.closed || !dialog.isConnected) return;
+      const size = createEditorSize(dialog, control,
+        key => t(key === 'COM_SMARTBROWSER_EDITOR_RESTORE' ? 'restore' : 'maximize'), preference);
+      if (dialog === this.dialog) this.size = size;
+      control.hidden = false;
+      return size;
     } catch {
       // Optional SmartBrowser window controls must not prevent editing.
     }
@@ -176,7 +233,7 @@ export class SourcesBuilder {
     const wrap = el('label', 'sources-field'); wrap.append(el('span', '', label));
     const input = el('input'); input.type = numeric ? 'number' : 'text'; input.value = object[key] ?? (numeric ? 0 : '');
     input.dataset.sourcesInput = numeric ? 'limit' : 'text';
-    if (numeric) { input.min = '0'; input.max = '500'; input.step = '1'; input.required = true; }
+    if (numeric) { input.min = '0'; input.max = '500'; input.step = '1'; input.required = true; input.title = t('limitZero'); }
     else input.maxLength = 500;
     input.addEventListener('input', () => {
       input.removeAttribute('aria-invalid');
@@ -263,12 +320,13 @@ export class SourcesBuilder {
       if (record.limitField) {
         record.limitField.hidden = this.config.display === 'merged';
         record.limitField.querySelector('input').disabled = this.config.display === 'merged';
+        record.limitField.firstElementChild.textContent = t(record.organizationField?.querySelector('select').value === 'separate' ? 'limitPerList' : 'limit');
       }
-      if (record.groupButton) record.groupButton.hidden = this.config.display === 'merged';
+      if (record.organizationField) record.organizationField.hidden = this.config.display === 'merged';
+      if (record.hierarchyField) record.hierarchyField.hidden = this.config.display === 'merged';
       record.settings.classList.toggle('sources-settings-merged', this.config.display === 'merged');
       record.orderField?.querySelector('select').toggleAttribute('disabled', this.commonOrder());
       if (record.orderField) record.orderField.hidden = this.commonOrder();
-      record.filters.classList.toggle('sources-filter-single', [...record.filters.children].filter(child => !child.hidden).length === 1);
       if (record.collection && record.orderingEnabled !== this.canOrder(record.block)) this.mountSelection(record.block, record);
     }
     this.notifyChange();
@@ -317,7 +375,19 @@ export class SourcesBuilder {
         t(block.type), this.items(block, block.type).length + ' ' + t('selected')].join(' · ');
       record.up.disabled = index === 0; record.down.disabled = index === this.config.blocks.length - 1;
       record.remove.disabled = false;
+      for (const [summary, key, label] of record.filterSummaries ?? []) {
+        const count = this.items(block, key).length;
+        const match = key === 'categories' ? '' : ' · ' + t((key === 'extraTags' ? block.filters.rules?.extraMatch : block.filters.rules?.tagMatch) ?? 'all');
+        summary.textContent = count ? t(label) + ' · ' + count + ' ' + t('selected') + match : t(label);
+      }
       record.duplicate.disabled = this.config.blocks.length >= 30;
+      if (record.hierarchyField) {
+        const organization = record.organizationField.querySelector('select');
+        if (!block.filters.rules?.organization && !block.grouped) {
+          organization.value = block.type === 'categories' && block.filters.order === 'ordering-asc' ? 'ordered' : 'common';
+        }
+        record.hierarchyField.querySelector('select').disabled = !['ordered','separate'].includes(organization.value);
+      }
     });
     this.notifyChange();
   }
@@ -394,7 +464,7 @@ export class SourcesBuilder {
     const advanced = el('details', 'sources-advanced'); advanced.open = preferredFilters(); advanced.hidden = block.type === 'articles';
     const filterSummary = el('summary'); filterSummary.setAttribute('aria-expanded', String(advanced.open));
     const filterIcon = el('span', 'fas fa-' + (advanced.open ? 'chevron-down' : 'chevron-right')); filterIcon.setAttribute('aria-hidden', 'true');
-    filterSummary.append(filterIcon, document.createTextNode(t('filters'))); advanced.append(filterSummary);
+    filterSummary.append(filterIcon, document.createTextNode(t('displaySettings'))); advanced.append(filterSummary);
     filterSummary.addEventListener('click', event => {
       event.preventDefault();
       advanced.open = !advanced.open;
@@ -406,46 +476,137 @@ export class SourcesBuilder {
       filterIcon.className = 'fas fa-' + (advanced.open ? 'chevron-down' : 'chevron-right');
       filterSummary.setAttribute('aria-expanded', String(advanced.open));
     });
-    const filters = el('div', 'sources-filter-actions');
+    const filters = el('div', 'sources-taxonomy-disclosures');
     const record = { block, card, title, summary, toggle, content, up, down, duplicate, remove, collectionHost, display, captionField, limitField, settings, filters, advanced,
-      filterFields: {}, titleInput: captionField.querySelector('input') };
+      filterFields: {}, filterSummaries: [], titleInput: captionField.querySelector('input') };
     if (block.type !== 'articles') {
-      const introButton = button(t('showIntro'), 'align-left', () => {
+      const introLabel = t(block.type === 'categories' ? 'showCategoryDetails' : 'showTagDetails');
+      const introButton = button(introLabel, 'align-left', () => {
         if (block.showIntro) delete block.showIntro; else block.showIntro = true;
         introButton.setAttribute('aria-pressed', String(block.showIntro === true));
+        headerSelect.disabled = !block.showIntro;
         this.notifyChange();
       });
       introButton.classList.add('sources-intro-option');
-      introButton.append(document.createTextNode(t('showIntro')));
+      introButton.append(el('span', 'sources-intro-option-label', introLabel));
       introButton.setAttribute('aria-pressed', String(block.showIntro === true));
-      const primaryFilters = el('div', 'sources-filter-primary');
-      const groupButton = button(t('grouped'), 'layer-group', () => {
-        if (block.grouped) delete block.grouped; else block.grouped = true;
-        groupButton.setAttribute('aria-pressed', String(block.grouped === true)); this.notifyChange();
+      const organizationRow = el('div', 'sources-list-organization');
+      const legacyGroup = block.grouped && !block.filters.rules?.organization;
+      const defaults = { tagMatch: 'all', extraMatch: 'all', hierarchy: 'specific', headers: 'all',
+        organization: legacyGroup ? 'legacyGrouping' : block.type === 'categories' && block.filters.order === 'ordering-asc' ? 'ordered' : 'common' };
+      const rules = new Proxy({}, {
+        get: (_, key) => block.filters.rules?.[key] ?? defaults[key],
+        set: (_, key, value) => {
+          if (key === 'organization' && value === 'legacyGrouping') delete block.filters.rules.organization;
+          else (block.filters.rules ??= {})[key] = value;
+          return true;
+        },
       });
-      groupButton.classList.add('sources-intro-option', 'sources-group-option'); groupButton.append(document.createTextNode(t('grouped')));
-      groupButton.setAttribute('aria-pressed', String(block.grouped === true)); record.groupButton = groupButton;
-      const introActions = el('div', 'sources-intro-actions'); introActions.append(introButton, groupButton);
-      primaryFilters.append(introActions, limitField); advanced.append(primaryFilters);
-      const other = block.type === 'categories' ? 'tags' : 'categories';
-      filters.append(this.filterField(block, other, record));
+      record.organizationField = this.selectField(t('listOrganization'), rules, 'organization',
+        [...(legacyGroup ? ['legacyGrouping'] : []), 'common', 'ordered', 'separate']);
+      record.organizationField.querySelector('option[value=separate]').textContent = t('separateCategoryLists');
       record.orderField = this.selectField(t('order'), block.filters, 'order', ORDERS);
-      filters.append(record.orderField);
+      const headers = this.selectField(t('headerScope'), rules, 'headers', ['first', 'all']);
+      const headerSelect = headers.querySelector('select');
+      headerSelect.disabled = !block.showIntro;
+      headerSelect.setAttribute('aria-label', t('headerScope'));
+      headers.firstElementChild.hidden = true;
+      record.hierarchyField = this.selectField(t('hierarchyPreference'), rules, 'hierarchy', ['specific','general']);
+      record.hierarchyField.classList.add('sources-hierarchy-field');
+      record.hierarchyField.title = t('hierarchyHelp');
+      record.hierarchyField.querySelector('select').title = t('hierarchyHelp');
+      const headerRow = el('div', 'sources-filter-primary sources-header-options');
+      const headerHelp = t(block.type === 'categories' ? 'categoryHeaderHelp' : 'tagHeaderHelp');
+      headers.title = headerHelp;
+      headerSelect.title = headerHelp;
+      const headerGroup = el('div', 'sources-field sources-header-group');
+      const headerCaption = el('span', '', t('headerScope'));
+      headerCaption.id = 'sources-header-caption-' + ++fieldSequence;
+      headerGroup.setAttribute('role', 'group');
+      headerGroup.setAttribute('aria-labelledby', headerCaption.id);
+      const headerControls = el('div', 'sources-header-controls');
+      headerControls.append(introButton, headers);
+      headerGroup.append(headerCaption, headerControls);
+      headerRow.append(headerGroup, record.orderField, limitField);
+      organizationRow.append(record.organizationField, record.hierarchyField);
+      advanced.append(headerRow, organizationRow);
+      const toggleRule = (label, key) => {
+        const control = button(t(label), 'sitemap', () => {
+          rules[key] = !rules[key]; control.setAttribute('aria-pressed', String(rules[key])); this.refreshHeaders();
+        });
+        control.classList.add('sources-descendants-toggle');
+        control.setAttribute('aria-pressed', String(!!rules[key]));
+        control.append(el('span', '', t(label))); return control;
+      };
+      const criteria = (key, primary = false) => {
+        const settings = el('div', 'sources-taxonomy-settings');
+        if (!primary) settings.append(this.filterField(block, key, record));
+        if (key === 'categories') settings.append(toggleRule('includeDescendants', 'categoryDescendants'));
+        else {
+          const matching = this.selectField(t('tagMatch'), rules, key === 'extraTags' ? 'extraMatch' : 'tagMatch', ['all','any']);
+          const descendants = toggleRule('includeDescendants', key === 'extraTags' ? 'extraDescendants' : 'tagDescendants');
+          if (primary) settings.append(matching, descendants);
+          else {
+            const criteriaControls = el('div', 'sources-tag-filter-controls');
+            criteriaControls.append(matching, descendants);
+            settings.append(criteriaControls);
+          }
+        }
+        if (primary) {
+          settings.classList.add('sources-primary-taxonomy-settings');
+          const matches = button(t('matchingArticles'), 'list-ul', () => this.showMatches(block, matches).catch(error => this.error(error)));
+          matches.classList.add('sources-matches-command');
+          matches.append(el('span', '', t('matchingArticles')));
+          const matchActions = el('div', 'sources-matches-actions');
+          matchActions.append(matches);
+          settings.append(matchActions);
+        }
+        return settings;
+      };
+      record.primaryCriteria = criteria(block.type, true);
+      const disclosure = (key, label) => {
+        const details = el('details', 'sources-advanced');
+        const preference = filterPreferenceKey + '.' + key;
+        details.open = preferredFilters(preference);
+        const summary = el('summary');
+        const icon = el('span', 'fas');
+        const text = el('span', '', t(label));
+        icon.setAttribute('aria-hidden', 'true');
+        const sync = () => {
+          icon.className = 'fas fa-' + (details.open ? 'chevron-down' : 'chevron-right');
+          summary.setAttribute('aria-expanded', String(details.open));
+        };
+        summary.append(icon, text);
+        summary.addEventListener('click', event => {
+          event.preventDefault(); details.open = !details.open; rememberFilters(details.open, preference); sync();
+        });
+        details.addEventListener('toggle', sync); sync();
+        details.append(summary, criteria(key)); record.filterSummaries.push([text, key, label]); filters.append(details);
+      };
+      const other = block.type === 'categories' ? 'tags' : 'categories';
+      disclosure(other, other === 'tags' ? 'tagFilter' : 'categoryFilter');
+      if (block.type === 'tags') disclosure('extraTags', 'extraTagFilter');
       if (options().taxonomyEditor === 'compact') {
         const primary = this.filterField(block, block.type, record); primary.firstElementChild.hidden = true;
         record.filterFields[block.type].input.setAttribute('aria-label', t(block.type)); collectionHost.append(primary);
       }
     }
-    advanced.append(filters);
     content.append(settings, el('h3', 'sources-section-label', t(block.type)), collectionHost);
-    content.append(advanced);
+    if (record.primaryCriteria) content.append(record.primaryCriteria);
+    content.append(advanced, filters);
     card.append(heading, content);
     this.records.set(block, record); this.list.append(card);
     if (this.initializingBlocks) this.setExpanded(record, this.initialExpansion);
     this.mountSelection(block, record);
   }
 
-  items(block, key) { return key === 'articles' ? block.articles : block.filters[key]; }
+  items(block, key) { return key === 'articles' ? block.articles : key === 'extraTags' ? block.filters.rules?.extraTags ?? [] : block.filters[key]; }
+
+  setItems(block, key, values) {
+    if (key === 'articles') block.articles = values;
+    else if (key === 'extraTags') (block.filters.rules ??= {}).extraTags = values;
+    else block.filters[key] = values;
+  }
 
   mountSelection(block, record) {
     const generation = Symbol(); record.generation = generation;
@@ -475,10 +636,11 @@ export class SourcesBuilder {
   }
 
   filterField(block, key, record) {
+    const adapter = key === 'extraTags' ? 'tags' : key;
     const wrap = el('div', 'sources-field sources-filter-field');
-    const label = el('label', '', t(key));
+    const label = el('label', '', t(adapter));
     const row = el('div', 'sources-filter-row'), host = el('div', 'sources-filter-input');
-    const template = document.createElement('template'); template.innerHTML = options().filterFields?.[key] || '';
+    const template = document.createElement('template'); template.innerHTML = options().filterFields?.[adapter] || '';
     const widget = template.content.querySelector('joomla-field-fancy-select') || template.content.querySelector('select') || el('select');
     const input = widget.matches('select') ? widget : widget.querySelector('select');
     if (!input) throw new Error('Invalid native filter field.');
@@ -490,11 +652,11 @@ export class SourcesBuilder {
     input.addEventListener('change', () => {
       if (record.syncingFilters || this.closed) return;
       const values = widget.choicesInstance ? widget.choicesInstance.getValue(true) : Array.from(input.selectedOptions, option => option.value);
-      const previous = new Map(block.filters[key].map(value => [valueId(value), value]));
-      block.filters[key] = values.map(value => previous.get(Number(value)) ?? Number(value)); this.refreshHeaders();
+      const previous = new Map(this.items(block, key).map(value => [valueId(value), value]));
+      this.setItems(block, key, values.map(value => previous.get(Number(value)) ?? Number(value))); this.refreshHeaders();
     });
     host.append(widget);
-    const picker = button(t(key === 'tags' ? 'advancedTags' : 'advancedCategories'), 'ellipsis-h', () => this.pick(block, key, record));
+    const picker = button(t(adapter === 'tags' ? 'advancedTags' : 'advancedCategories'), 'ellipsis-h', () => this.pick(block, key, record));
     picker.classList.add('sources-filter-picker'); picker.dataset.filterPicker = key;
     record.filterFields[key].picker = picker;
     row.append(host, picker); wrap.append(label, row); return wrap;
@@ -502,7 +664,7 @@ export class SourcesBuilder {
 
   setFilterSelection(block, key, record, resources = []) {
     const { input, widget } = record.filterFields[key];
-    const selected = new Set(storedIds(block.filters[key]).map(String));
+    const selected = new Set(storedIds(this.items(block, key)).map(String));
     const titles = new Map(resources.map(resource => [String(resource.id).split(':').pop(), resource.title]));
     for (const id of selected) {
       if (!Array.from(input.options).some(option => option.value === id)) {
@@ -539,8 +701,8 @@ export class SourcesBuilder {
     }
     // Compact taxonomy fields and secondary filters edit their own complete criteria list.
     const current = this.items(block, key);
-    const adapter = key === 'categories' ? 'categories' : key;
-    const prefix = key === 'categories' ? 'category' : key === 'tags' ? 'tag' : 'article';
+    const adapter = key === 'extraTags' ? 'tags' : key;
+    const resourceType = prefix(adapter);
     const snapshot = structuredClone(current);
     this.pending++; this.confirm.disabled = true;
     this.notifyChange();
@@ -549,16 +711,16 @@ export class SourcesBuilder {
         consumer: 'sources', usageCapabilities: options().usageCapabilities || [],
         translate: key => options().usageLabels?.[key] || window.Joomla?.Text?._(key, key) || key,
         resultFormat: 'collection', multiple: true, homogeneous: true, selectionTarget: key === 'articles' ? 'item' : 'node',
-        allowedResourceTypes: [prefix],
-        initialCollection: references(current, key), selectionUseData: 'editable', selectionProfile: usageProfile(key), maxSelections: 500,
+        allowedResourceTypes: [resourceType],
+        initialCollection: references(current, adapter), selectionUseData: 'editable', selectionProfile: usageProfile(adapter), maxSelections: 500,
       });
       if (!result || this.closed) return;
-      const latest = key === 'articles' ? block.articles : block.filters[key];
+      const latest = this.items(block, key);
       if (JSON.stringify(latest) !== JSON.stringify(snapshot)) throw new Error(t('conflict'));
       {
-        const picked = selectionValues(result.items, key);
+        const picked = selectionValues(result.items, adapter);
         const values = picked;
-        if (key === 'articles') block.articles = values; else block.filters[key] = values;
+        this.setItems(block, key, values);
         if (key === block.type) await record.collection?.setItems(references(values, key));
         if (record.filterFields[key]) this.setFilterSelection(block, key, record, result.resources || []);
       }

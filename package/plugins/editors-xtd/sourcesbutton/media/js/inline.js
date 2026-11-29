@@ -1,5 +1,6 @@
 import { selectionValues } from './usage.js';
 export const MAX_BYTES = 131072;
+export const CONFIG_VERSION = 3;
 export const LAYOUTS = ['cards', 'details', 'list', 'icons', 'contents'];
 export const TYPES = ['articles', 'categories', 'tags'];
 export const ORDERS = ['published-desc', 'published-asc', 'created-desc', 'created-asc', 'title-asc', 'title-desc', 'ordering-asc'];
@@ -27,31 +28,47 @@ const presentation = (value, container = true) => {
 };
 export function validate(value) {
   object(value, ['version', 'display', 'ordering', 'presentation', 'blocks']);
-  if (value.version !== 2 || !['separate', 'merged'].includes(value.display)) throw new Error('Unsupported Sources version or display.');
+  if (![2, CONFIG_VERSION].includes(value.version) || !['separate', 'merged'].includes(value.display)) throw new Error('Unsupported Sources version or display.');
   if (!Array.isArray(value.blocks) || !value.blocks.length || value.blocks.length > 30) throw new Error('Sources requires 1 to 30 blocks.');
   const ordering = object(value.ordering ?? {}, ['mode', 'order']);
   if (!['blocks', 'global'].includes(ordering.mode ?? 'blocks') || !ORDERS.includes(ordering.order ?? 'published-desc')) throw new Error('Invalid container ordering.');
-  return { version: 2, display: value.display, ordering: { mode: ordering.mode ?? 'blocks', order: ordering.order ?? 'published-desc' }, presentation: presentation(value.presentation ?? {}), blocks: value.blocks.map(block => {
+  return { version: value.version, display: value.display, ordering: { mode: ordering.mode ?? 'blocks', order: ordering.order ?? 'published-desc' }, presentation: presentation(value.presentation ?? {}), blocks: value.blocks.map(block => {
     object(block, ['type', 'name', 'title', 'articles', 'filters', 'presentation', 'showIntro', 'grouped']);
     if (!TYPES.includes(block.type)) throw new Error('Invalid Sources block type.');
     if ((block.showIntro !== undefined && typeof block.showIntro !== 'boolean') || (block.type === 'articles' && block.showIntro)) throw new Error('Invalid Sources introduction.');
     if ((block.grouped !== undefined && typeof block.grouped !== 'boolean') || (block.type === 'articles' && block.grouped)) throw new Error('Invalid Sources grouping.');
-    const filters = object(block.filters ?? {}, ['tags', 'categories', 'order', 'limit', 'groupByCategory']);
+    const filters = object(block.filters ?? {}, ['tags', 'categories', 'order', 'limit', 'groupByCategory', 'rules']);
     if (!ORDERS.includes(filters.order ?? 'published-desc') || typeof (filters.groupByCategory ?? false) !== 'boolean') throw new Error('Unsupported Sources ordering.');
     const articles = selectionValues(block.articles ?? [], 'articles'), tags = selectionValues(filters.tags ?? [], 'tags'), categories = selectionValues(filters.categories ?? [], 'categories');
     if (block.type === 'articles' ? tags.length || categories.length : articles.length) throw new Error('Mixed Sources blocks are not supported.');
     if (block.type !== 'categories' && filters.groupByCategory === true) throw new Error('Category grouping requires a category block.');
     if (block.name !== undefined) title(block.name);
+    let rules;
+    if (filters.rules !== undefined) {
+      if (block.type === 'articles') throw new Error('Taxonomy rules require a dynamic block.');
+      rules = { ...object(filters.rules, ['tagMatch', 'tagDescendants', 'extraTags', 'extraMatch', 'extraDescendants', 'categoryDescendants', 'hierarchy', 'organization', 'headers']) };
+      for (const [key, values] of Object.entries({ tagMatch: ['all','any'], extraMatch: ['all','any'], hierarchy: ['specific','general'], organization: ['common','ordered','separate'], headers: ['first','all'] })) {
+        if (key in rules && !values.includes(rules[key])) throw new Error('Invalid taxonomy option.');
+      }
+      for (const key of ['tagDescendants','extraDescendants','categoryDescendants']) {
+        if (key in rules && typeof rules[key] !== 'boolean') throw new Error('Invalid taxonomy descendants option.');
+      }
+      if ('extraTags' in rules) rules.extraTags = selectionValues(rules.extraTags, 'tags');
+    }
     return { type: block.type, title: title(block.title ?? '') || title(block.name ?? ''), articles, filters: {
-      tags, categories, order: filters.order ?? 'published-desc', ...(block.type === 'articles' ? {} : { limit: limit(filters.limit ?? 0) }),
+      tags, categories, order: filters.order ?? 'published-desc', ...(block.type === 'articles' ? {} : { limit: limit(filters.limit ?? 0) }), ...(rules ? { rules } : {}),
     }, presentation: presentation(block.presentation ?? {}, false), ...(block.showIntro ? { showIntro: true } : {}), ...(block.grouped ? {grouped:true} : {}) };
   }) };
 }
-export const newBlock = (type = 'articles') => ({ type, title: '', articles: [], filters: { tags: [], categories: [], order: 'published-desc', ...(type === 'articles' ? {} : { limit: 16 }) }, presentation: { layout: 'cards' } });
-export const newContainer = () => ({ version: 2, display: 'separate', ordering: { mode: 'blocks', order: 'published-desc' }, presentation: { title: '', layout: 'cards', limit: 18 }, blocks: [newBlock()] });
+const defaultLimit = (key, fallback) => {
+  const value = globalThis.Joomla?.getOptions?.('plg_editorsxtd_sourcesbutton.inline')?.defaultLimits?.[key];
+  return Number.isInteger(value) && value >= 0 && value <= 500 ? value : fallback;
+};
+export const newBlock = (type = 'articles') => ({ type, title: '', articles: [], filters: { tags: [], categories: [], order: 'published-desc', ...(type === 'articles' ? {} : { limit: defaultLimit('block', 50), rules: { organization: 'common', headers: 'first' } }) }, presentation: { layout: 'cards' } });
+export const newContainer = () => ({ version: CONFIG_VERSION, display: 'separate', ordering: { mode: 'blocks', order: 'published-desc' }, presentation: { title: '', layout: 'cards', limit: defaultLimit('merged', 100) }, blocks: [newBlock()] });
 export function serialize(value) {
   // Normal JSON escapes only for HTML-sensitive text; no opaque encoding or editor markup in storage.
-  const json = JSON.stringify(validate(value)).replace(/[<>&\u2028\u2029]/g, char => '\\u' + char.charCodeAt(0).toString(16).padStart(4, '0'));
+  const json = JSON.stringify({ ...validate(value), version: CONFIG_VERSION }).replace(/[<>&\u2028\u2029]/g, char => '\\u' + char.charCodeAt(0).toString(16).padStart(4, '0'));
   if (new TextEncoder().encode(json).length > MAX_BYTES) throw new Error('Sources configuration is too large.');
   return '{sources:' + json + '}';
 }

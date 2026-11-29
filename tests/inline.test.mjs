@@ -67,6 +67,21 @@ test('legacy, unknown, mixed, unsafe and oversized configurations fail closed', 
   assert.equal(scan('{sources:{"x":"' + 'x'.repeat(MAX_BYTES+5) + '"}}').length,0);
   assert.equal(scan(('ignored {sources:{').repeat(20000)).length,0);
 });
+test('v2 reads preserve taxonomy rules and saves write v3 without mutating the draft', () => {
+  const original = { ...newContainer(), version: 2, blocks: [newBlock('tags')] };
+  original.blocks[0].filters.tags = [8, 12];
+  original.blocks[0].filters.rules.tagMatch = 'any';
+  const raw = '{sources:' + JSON.stringify(original) + '}';
+  const previous = scan(raw)[0].config;
+  const next = scan(serialize(previous))[0].config;
+  assert.equal(previous.version, 2);
+  assert.deepEqual(next, { ...previous, version: 3 });
+  const result = spawnSync('php', ['tests/php-inline.php'], {
+    input: JSON.stringify({ valid: raw, future: raw.replace('"version":2', '"version":99'), expected: previous }),
+    encoding: 'utf8',
+  });
+  assert.equal(result.status, 0, result.stderr + result.stdout);
+});
 test('tokens in attributes, comments and code are ignored', () => {
   const token=serialize(newContainer());
   assert.equal(scan('<a title=\''+token+'\'>x</a><!--'+token+'--><pre>'+token+'</pre><p>'+token+'</p>').length,1);
@@ -104,22 +119,78 @@ test('dynamic block introduction toggle and limit share the first advanced row w
     if (type === 'articles') assert.equal(input, null);
     else {
       assert.equal(input.type, 'button');
+      assert.equal(input.getAttribute('aria-label'), type === 'categories' ? 'showCategoryDetails' : 'showTagDetails');
       assert.equal(input.getAttribute('aria-pressed'), 'false');
       const record = builder.records.get(builder.config.blocks[0]);
-      assert.ok(record.advanced.querySelector('.sources-filter-primary').contains(input));
-      assert.ok(input.closest('.sources-filter-primary').contains(record.limitField));
+      assert.ok(record.primaryCriteria.querySelector('.sources-descendants-toggle + .sources-matches-actions > .sources-matches-command'));
+      assert.ok(record.advanced.querySelector('.sources-header-options').contains(input));
+      const row = input.closest('.sources-filter-primary');
+      const headerScope = input.closest('.sources-header-group').querySelector('select');
+      assert.equal(headerScope.disabled, true);
+      assert.equal(record.organizationField.parentElement, record.hierarchyField.parentElement);
+      const organization = record.organizationField.querySelector('select');
+      const hierarchy = record.hierarchyField.querySelector('select');
+      assert.equal(hierarchy.disabled, true);
+      for (const value of ['ordered', 'separate', 'common']) {
+        organization.value = value;
+        organization.dispatchEvent(new window.Event('change'));
+        assert.equal(hierarchy.disabled, value === 'common');
+      }
+      assert.equal(row.nextElementSibling, record.organizationField.parentElement);
+      assert.equal(record.orderField.parentElement, record.limitField.parentElement);
+      assert.equal(record.filters.querySelectorAll('details').length, type === 'tags' ? 2 : 1);
+      assert.ok(record.filters.querySelector('summary .fa-chevron-right'));
       assert.equal(record.settings.contains(record.limitField), false);
-      assert.equal(record.advanced.querySelector('.sources-filter-primary').nextElementSibling, record.filters);
+      assert.equal(record.advanced.nextElementSibling, record.filters);
       input.click();
+      assert.equal(headerScope.disabled, false);
       assert.equal(validate(builder.config).blocks[0].showIntro, true);
       builder.config.display = 'merged'; builder.renderBlocks();
       assert.equal(builder.dialog.querySelector('.sources-intro-option').getAttribute('aria-pressed'), 'true');
       const current = builder.dialog.querySelector('.sources-intro-option');
       current.click();
+      assert.equal(current.closest('.sources-header-group').querySelector('select').disabled, true);
       assert.equal('showIntro' in validate(builder.config).blocks[0], false);
     }
     builder.finish(null); await complete;
   }
+});
+test('matching articles previews only the current block without saving its draft', async () => {
+  const { instances } = setup();
+  const settings = window.Joomla.getOptions();
+  window.Joomla.getOptions = () => ({ ...settings, ajaxUrl: '/preview', csrfToken: 'csrf' });
+  const config = newContainer();
+  config.blocks.push(newBlock('tags'));
+  const builder = new SourcesBuilder(config, false, null, () => 'email'), done = builder.open();
+  const block = builder.config.blocks[1];
+  block.filters.tags = [8, 12];
+  const before = serialize(builder.config);
+  const fetchBefore = globalThis.fetch;
+  let request;
+  globalThis.fetch = async (_, { body }) => {
+    request = body;
+    return { ok: true, json: async () => ({ success: true, data: [{ ok: true, presentation: 'email', html: '', articleIds: [8,12] }] }) };
+  };
+  try {
+    await builder.showMatches(block, builder.addButtons[0]);
+    assert.equal(request.get('mode'), 'matches');
+    assert.equal(request.get('presentation'), 'email');
+    assert.equal(request.get('csrf'), '1');
+    assert.deepEqual(JSON.parse(request.get('configuration')).blocks, [block]);
+    assert.equal(instances.at(-1).config.layout, 'details');
+    assert.equal(instances.at(-1).config.readOnly, true);
+    assert.equal(instances.at(-1).config.selectionColumnCatalog, 'adapter');
+    assert.deepEqual(instances.at(-1).config.selectionVisibleColumns, ['title', 'location', 'tagPaths', 'selectionPath']);
+    assert.equal(instances.at(-1).config.adapter, 'flat-articles');
+    assert.ok(instances.at(-1).config.items.every(item => item.selection.adapter === 'flat-articles'));
+    assert.equal(instances.at(-1).config.informationPanel, false);
+    assert.equal(instances.at(-1).config.viewPreferenceKey, 'supjx.sources.matches');
+    assert.deepEqual(instances.at(-1).config.items.map(item => item.selection.id), ['article:8','article:12']);
+    assert.equal(serialize(builder.config), before);
+    builder.closeMatches();
+    assert.equal(instances.at(-1).destroyed, true);
+    assert.equal(document.querySelector('.sources-matches-preview'), null);
+  } finally { globalThis.fetch = fetchBefore; builder.finish(null); await done; }
 });
 test('three add actions create independent typed collections and node pickers', async () => {
   const {instances,picks}=setup();const builder=new SourcesBuilder(newContainer());const complete=builder.open();
@@ -202,6 +273,9 @@ test('filter disclosure remembers the last user choice independently of block ex
   setup(); const key='supjx.sources.builder.filters.expanded',config=newContainer();config.blocks=[newBlock('tags')];
   let builder=new SourcesBuilder(config),done=builder.open(),record=builder.records.values().next().value;
   const before=serialize(builder.config);
+  assert.equal(record.advanced.open,false);
+  assert.ok([...record.filters.querySelectorAll('details')].every(details => !details.open));
+  record.advanced.querySelector('summary').click();
   assert.equal(record.advanced.open,true);
   record.advanced.querySelector('summary').click();
   assert.equal(record.advanced.open,false);assert.equal(window.localStorage.getItem(key),'collapsed');
@@ -224,7 +298,7 @@ test('filter disclosure keeps a page-local preference when storage reads or writ
     setup();Object.defineProperty(window,'localStorage',{configurable:true,get(){if(readFails)throw new Error('Blocked');return {getItem(){return 'expanded'},setItem(){throw new Error('Quota')}}}});
     const config=newContainer();config.blocks=[newBlock('categories')];
     let builder=new SourcesBuilder(config),done=builder.open();builder.records.values().next().value.advanced.querySelector('summary').click();builder.finish(null);await done;
-    builder=new SourcesBuilder(config);done=builder.open();assert.equal(builder.records.values().next().value.advanced.open,false);builder.finish(null);await done;
+    builder=new SourcesBuilder(config);done=builder.open();assert.equal(builder.records.values().next().value.advanced.open,readFails);builder.finish(null);await done;
   }
 });
 
@@ -284,7 +358,8 @@ test('common merged ordering disables internal ordering without dropping selecti
   assert.deepEqual(builder.config.blocks[0].articles,[11,4]);
   const category=builder.records.get(builder.config.blocks[1]);
   assert.equal(category.groupInput,undefined);assert.equal(category.orderField.querySelector('select').disabled,true);
-  assert.equal(category.limitField.hidden,true);assert.ok(category.filters.classList.contains('sources-filter-single'));
+  assert.equal(category.limitField.hidden,true);assert.equal(category.organizationField.hidden,true);
+  assert.equal(category.filters.querySelectorAll('details').length,1);
   builder.config.ordering.mode='blocks';builder.refreshDisplay();assert.equal(category.orderField.hidden,false);
   assert.equal(category.limitField.hidden,true);
   builder.modes[0].click();assert.equal(category.limitField.hidden,false);
@@ -313,7 +388,7 @@ test('PHP schema agrees with all block types and ordering choices', () => {
     const config=newContainer();config.blocks.push(newBlock('categories'),newBlock('tags'));
     config.ordering={mode:'global',order};config.blocks[1].filters.groupByCategory=true;
     config.blocks[1].filters.categories=[14];config.blocks[2].filters.tags=[8];
-    const result=spawnSync('php',['tests/php-inline.php'],{input:JSON.stringify({valid:serialize(config),future:serialize(config).replace('"version":2','"version":17'),expected:validate(config)}),encoding:'utf8'});
+    const result=spawnSync('php',['tests/php-inline.php'],{input:JSON.stringify({valid:serialize(config),future:serialize(config).replace('"version":3','"version":17'),expected:validate(config)}),encoding:'utf8'});
     assert.equal(result.status,0,result.stderr+result.stdout);
   }
 });

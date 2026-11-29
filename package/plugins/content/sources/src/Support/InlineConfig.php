@@ -22,7 +22,7 @@ final class InlineConfig
     public static function validate($value): array
     {
         $container = self::object($value, ['version', 'display', 'ordering', 'presentation', 'blocks']);
-        if (!self::integer($container['version'] ?? null) || $container['version'] != 2 || !in_array($container['display'] ?? null, ['separate', 'merged'], true)) {
+        if (!self::integer($container['version'] ?? null) || !in_array((int) $container['version'], [2, 3], true) || !in_array($container['display'] ?? null, ['separate', 'merged'], true)) {
             throw new \InvalidArgumentException('Unsupported Sources version or display.');
         }
         $blocks = $container['blocks'] ?? null;
@@ -33,7 +33,7 @@ final class InlineConfig
         if (!in_array($ordering['mode'] ?? 'blocks', ['blocks', 'global'], true) || !in_array($ordering['order'] ?? 'published-desc', self::ORDERS, true)) {
             throw new \InvalidArgumentException('Invalid container ordering.');
         }
-        $result = ['version' => 2, 'display' => $container['display'],
+        $result = ['version' => (int) $container['version'], 'display' => $container['display'],
             'ordering' => ['mode' => $ordering['mode'] ?? 'blocks', 'order' => $ordering['order'] ?? 'published-desc'],
             'presentation' => self::presentation($container['presentation'] ?? (object) []), 'blocks' => []];
         foreach ($blocks as $block) {
@@ -42,7 +42,7 @@ final class InlineConfig
             if (!in_array($type, ['articles', 'categories', 'tags'], true)) { throw new \InvalidArgumentException('Invalid Sources block type.'); }
             if ((array_key_exists('showIntro', $block) && !is_bool($block['showIntro'])) || ($type === 'articles' && !empty($block['showIntro']))) { throw new \InvalidArgumentException('Invalid Sources introduction.'); }
             if ((array_key_exists('grouped', $block) && !is_bool($block['grouped'])) || ($type === 'articles' && !empty($block['grouped']))) { throw new \InvalidArgumentException('Invalid Sources grouping.'); }
-            $filters = self::object($block['filters'] ?? (object) [], ['tags', 'categories', 'order', 'limit', 'groupByCategory']);
+            $filters = self::object($block['filters'] ?? (object) [], ['tags', 'categories', 'order', 'limit', 'groupByCategory', 'rules']);
             $order = $filters['order'] ?? 'published-desc';
             if (!in_array($order, self::ORDERS, true) || !is_bool($filters['groupByCategory'] ?? false)) {
                 throw new \InvalidArgumentException('Unsupported Sources ordering.');
@@ -55,6 +55,18 @@ final class InlineConfig
             if (array_key_exists('name', $block)) { self::title($block['name']); }
             $normalizedFilters = ['tags' => $tags, 'categories' => $categories, 'order' => $order];
             if ($type !== 'articles') { $normalizedFilters['limit'] = self::limit($filters['limit'] ?? 0); }
+            if (array_key_exists('rules', $filters)) {
+                if ($type === 'articles') { throw new \InvalidArgumentException('Taxonomy rules require a dynamic block.'); }
+                $rules = self::object($filters['rules'], ['tagMatch', 'tagDescendants', 'extraTags', 'extraMatch', 'extraDescendants', 'categoryDescendants', 'hierarchy', 'organization', 'headers']);
+                foreach (['tagMatch'=>['all','any'], 'extraMatch'=>['all','any'], 'hierarchy'=>['specific','general'], 'organization'=>['common','ordered','separate'], 'headers'=>['first','all']] as $key=>$values) {
+                    if (array_key_exists($key, $rules) && !in_array($rules[$key], $values, true)) { throw new \InvalidArgumentException('Invalid taxonomy option.'); }
+                }
+                foreach (['tagDescendants','extraDescendants','categoryDescendants'] as $key) {
+                    if (array_key_exists($key, $rules) && !is_bool($rules[$key])) { throw new \InvalidArgumentException('Invalid taxonomy descendants option.'); }
+                }
+                if (array_key_exists('extraTags', $rules)) { $rules['extraTags'] = SelectionUsage::selections($rules['extraTags'], 'tags'); }
+                $normalizedFilters['rules'] = (object) $rules;
+            }
             $result['blocks'][] = ['type' => $type, 'title' => self::title(($block['title'] ?? '') !== '' ? $block['title'] : ($block['name'] ?? '')),
                 'articles' => $articles,
                 'filters' => $normalizedFilters,

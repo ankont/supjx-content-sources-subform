@@ -126,7 +126,7 @@ export function previewErrorKey(code) {
   return ({plugin_disabled:'previewDisabled',invalid_configuration:'previewInvalid',render_failed:'previewFailed',email_budget:'previewBudget'})[code] || 'previewFailed';
 }
 
-export function requestTokenPreview(node, settings = uiOptions()) {
+export function requestTokenPreview(node, settings = uiOptions(), { publish } = {}) {
   const body = node.querySelector('.sources-editor-token__body');
   if (!body || !settings.ajaxUrl) return;
   const token = scan(node.dataset.sourcesToken)[0]; if (!token?.config) return;
@@ -146,6 +146,7 @@ export function requestTokenPreview(node, settings = uiOptions()) {
       const result = previewPayload(json);
       if (result?.ok === true && typeof result.html === 'string') {
         if ((presentation === 'email' && result.presentation !== 'email') || (result.presentation && result.presentation !== presentation)) throw new Error(translate('previewResponse'));
+        if (publish) return publish(result);
         disposePreviewSurface(body);
         if (presentation === 'email' && node.dataset.sourcesPreviewMode === 'render') publishEmailSurface(body, result.html);
         else {

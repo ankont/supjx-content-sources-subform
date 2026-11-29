@@ -1,4 +1,22 @@
-# SuperSoftJx - Sources 6.0.0
+# SuperSoftJx - Sources 7.0.0
+
+The Builder writes Sources JSON v3. Existing v2 containers remain readable,
+including v2 taxonomy rules from development builds. No bulk migration runs.
+Older Sources releases cannot read v3. The newsletter event contract is unchanged.
+
+The Content plugin sets initial limits for new dynamic blocks (50) and merged
+lists (100). Use 0 for no author-defined limit; internal renderer bounds still
+apply. Saved configurations keep their existing values.
+
+Dynamic blocks keep their primary selection visible and separate display
+settings from filters. Each tag group can match all or any selected tags and
+include descendants; an additional nonempty group is combined with AND.
+Category descendants can be included in either block type. In category-ordered
+output, an article covered by multiple selected categories belongs to the
+most specific one by default, or the most general one with the hierarchy
+preference. Separate category lists apply the limit per list; a single list
+uses a total limit. New blocks use the first selected taxonomy header by
+default. Saved blocks without explicit taxonomy rules retain their prior behavior.
 
 5.1.1 moves the private email setting to Sources Email 1.4.1. Enable it there explicitly if needed.
 

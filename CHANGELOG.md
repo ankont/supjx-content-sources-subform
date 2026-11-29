@@ -1,5 +1,130 @@
 # Changelog
 
+## 7.0.0 - 2026-11-29
+
+- Write Sources JSON v3 while continuing to read existing v2 containers.
+- Add configurable result limits, expanded taxonomy filters and category grouping.
+- Add a read-only SmartBrowser list for matching articles and refine Builder previews.
+
+## 6.1.20 - 2026-11-29
+
+- Share preview window controls, translate the loading indicator, align
+  taxonomy filter actions and collapse new disclosures by default.
+
+## 6.1.19 - 2026-11-29
+
+- Highlight the matching-articles popup close button in red.
+
+## 6.1.18 - 2026-11-29
+
+- Add shared maximize and restore controls to the matching-articles popup.
+
+## 6.1.17 - 2026-11-29
+
+- Use Location without the redundant Category column in the default matching-articles list.
+
+## 6.1.16 - 2026-11-29
+
+- Show the category path alongside the direct category in matching articles.
+
+## 6.1.15 - 2026-11-29
+
+- Keep the matching-articles popup list-only to avoid vertical information panels.
+
+## 6.1.14 - 2026-11-29
+
+- Use the Articles column catalog and an ordered default column selection in
+  the matching-articles popup, with an optional read-only information panel.
+
+## 6.1.13 - 2026-11-29
+
+- Request category and tag columns in the matching-articles SmartBrowser list
+  without changing its preference key.
+
+## 6.1.12 - 2026-11-29
+
+- Give the hierarchy preference more room alongside list organization.
+
+## 6.1.11 - 2026-11-29
+
+- Fill available width in taxonomy filters and wrap tag matching with the descendants action.
+
+## 6.1.10 - 2026-11-29
+
+- Let resource header controls fill their row in narrow builders.
+- Allow hierarchy preference to be set before choosing categories.
+
+## 6.1.9
+
+- Keep dynamic filter action labels on one line at narrow widths.
+
+## 6.1.8
+
+- Distribute primary category and tag actions across the available width.
+
+## 6.1.7
+
+- Name the header toggle by taxonomy and separate the matching-articles action
+  from the criteria controls.
+
+## 6.1.6 - 2026-11-29
+
+- Distinguish the matching-articles action from taxonomy filter toggles.
+
+## 6.1.5 - 2026-11-29
+
+- Use the supported SmartBrowser Collection layout for matching articles.
+
+## 6.1.4 - 2026-11-29
+
+- Use the read-only SmartBrowser List for matching articles and distribute
+  primary taxonomy controls across the available row.
+
+## 6.1.3 - 2026-11-29
+
+- Add a matching-articles dialog for dynamic blocks using the current draft.
+- Keep the resource-header controls compact.
+
+## 6.1.2 - 2026-11-29
+
+- Group resource-header controls, disable the scope when off, and clarify
+  primary category and tag criteria.
+
+## 6.1.1 - 2026-11-29
+
+- Place hierarchy preference beside list organization and move header help
+  into a tooltip.
+
+## 6.1.0 - 2026-11-29
+
+- Place taxonomy header controls on their own row and clarify First and All.
+- Simplify dynamic filter controls, show the additional filter only for tags, and
+  remember each disclosure preference independently.
+
+## 6.0.4 - 2026-11-29
+
+- Make the initial dynamic block and merged list limits configurable, with
+  defaults of 50 and 100 respectively. Preserve saved limits and support 0
+  for no author-defined limit.
+- Separate dynamic display settings from taxonomy criteria. Add tag matching,
+  an additional AND-combined tag filter, descendant selection, and category
+  list organization with configurable hierarchy preference.
+
+## 6.0.3 - 2026-11-26
+
+- Remove the redundant `render_nested_sources` layout slot so template overrides
+  render embedded article custom fields through Joomla's normal display events.
+
+## 6.0.2 - 2026-11-26
+
+- Align `SourceFieldData` and `plg_content_sources` recursion guards with the
+  configured `contents_levels` setting instead of a hard-coded limit of 3.
+
+## 6.0.1 - 2026-11-24
+
+- Keep Grouped and the compact Limit control together when they move below
+  Show introduction at narrower widths.
+
 ## 6.0.0 - 2026-11-24
 
 - Remove rendering and settings for the original Custom Fields bridge without

@@ -107,6 +107,15 @@ namespace {
     check(!InlineRenderer::isContentsPreview(), 'Failed preview leaked its boundary');
     FieldsHelper::$fields = []; RequestCache::reset();
 
+    // SourceFieldData::render must allow level 0 + contents_levels (3 -> 4 active fields, 5 -> 6 active fields) before capping.
+    $chain = static function (int $remaining, int $levels) use (&$chain, $field): int {
+        if ($remaining <= 0) { return 0; }
+        $out = SourceFieldData::render((object) ['id' => 900 + $remaining], $field, static fn() => (string) (1 + $chain($remaining - 1, $levels)), $levels);
+        return $out === '' ? 0 : (int) $out;
+    };
+    check($chain(4, 3) === 4, 'Default contents_levels=3 must permit level 0 through level 3 Sources fields without premature cutoff');
+    check($chain(6, 5) === 6, 'Configured contents_levels=5 must permit level 0 through level 5 Sources fields');
+
     $block = $config['blocks'][0];
     $bench = [];
     foreach ([false, true] as $cached) {

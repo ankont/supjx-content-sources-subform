@@ -7,15 +7,28 @@ import { referenceItems, selectionValues, usageProfile } from '../package/plugin
 import { SourcesBuilder } from '../package/plugins/editors-xtd/sourcesbutton/media/js/builder.js';
 
 const entry = (id, usage, adapter = 'articles') => ({ selection: { adapter, id: { articles:'article:',categories:'category:',tags:'tag:' }[adapter] + id }, usage });
+test('limit defaults apply to new drafts only and preserve zero', () => {
+  const saved = newContainer();
+  assert.equal(saved.presentation.limit, 100);
+  assert.equal(newBlock('tags').filters.limit, 50);
+  const previous = globalThis.Joomla;
+  globalThis.Joomla = { getOptions: () => ({ defaultLimits: { block: 0, merged: 125 } }) };
+  try {
+    assert.equal(newBlock('categories').filters.limit, 0);
+    assert.equal(newContainer().presentation.limit, 125);
+    assert.equal(validate(saved).presentation.limit, 100);
+    assert.equal('limit' in newBlock().filters, false);
+  } finally { globalThis.Joomla = previous; }
+});
 const usage = { 'article.displayedName':'A local name', 'visual.thumbnailOverride':{ adapter:'media',id:'images/local.jpg#joomlaImage://local-images/local.jpg?crop=10,10,80,80&ratio=1:1' },
   'visual.iconOverride':'fas fa-book', 'visual.presentation':'both', 'ext.smartcrop.crop': { ratio:'1:1', empty:{}, points:[1,2] }, 'ext.test.cleared':null };
-test('usage entries round-trip alongside legacy IDs in the same version-2 arrays', () => {
+test('usage entries round-trip alongside numeric IDs in version 3', () => {
   const config=newContainer();config.blocks[0].articles=[11,entry(4,usage),11];
   config.blocks.push(newBlock('categories'));config.blocks[1].filters.categories=[entry(14,{'visual.iconOverride':'fas fa-folder'},'categories')];
   const normalized=validate(config),token=serialize(config);
-  assert.deepEqual(scan(token)[0].config,normalized);assert.equal(normalized.version,2);
+  assert.deepEqual(scan(token)[0].config,normalized);assert.equal(normalized.version,3);
   assert.deepEqual(normalized.blocks[0].articles,[11,entry(4,usage)]);
-  const result=spawnSync('php',['tests/php-inline.php'],{input:JSON.stringify({valid:token,future:token.replace('"version":2','"version":99'),expected:normalized}),encoding:'utf8'});
+  const result=spawnSync('php',['tests/php-inline.php'],{input:JSON.stringify({valid:token,future:token.replace('"version":3','"version":99'),expected:normalized}),encoding:'utf8'});
   assert.equal(result.status,0,result.stderr+result.stdout);
 });
 test('Usage profiles expose name/image primarily and icon/presentation only as secondary', () => {

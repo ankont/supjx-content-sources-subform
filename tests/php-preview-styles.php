@@ -1,6 +1,9 @@
 <?php
 namespace Joomla\CMS { class Factory { public static $app; public static function getApplication() { return self::$app; } } }
 namespace Joomla\CMS\Plugin {
+    class PluginHelper {
+        public static function getPlugin($group, $element) { return (object) ['params'=>'{"default_block_limit":"0","default_merged_limit":"125"}']; }
+    }
     class CMSPlugin {
         protected $params;
         public function __construct() { $this->params = new \Joomla\Registry\Registry(); }
@@ -53,6 +56,7 @@ namespace {
         require dirname(__DIR__) . '/package/plugins/editors-xtd/sourcesbutton/src/Extension/SourcesButton.php';
         $plugin = new \SuperSoft\Plugin\EditorsXtd\SourcesButton\Extension\SourcesButton();
         $plugin->loadAssets();
+        if ($document->options['plg_editorsxtd_sourcesbutton.inline']['defaultLimits'] !== ['block'=>0, 'merged'=>125]) throw new \RuntimeException('Configured limits must reach both editors.');
         $expectedVersion = $plugin::moduleVersion($moduleDirectory); $map = ['imports' => []];
         foreach ($moduleFiles as $module) {
             $asset = $assets->scripts['plg.sources.module.' . basename($module)] ?? null;

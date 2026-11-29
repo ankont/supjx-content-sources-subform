@@ -2,10 +2,10 @@
 <extension type="plugin" group="content" method="upgrade">
     <name>PLG_CONTENT_SOURCES</name>
     <author>SuperSoft — Kontarinis Andreas</author>
-    <creationDate>2026-11-24</creationDate>
+    <creationDate>2026-11-26</creationDate>
     <copyright>Copyright 2026 SuperSoft - Kontarinis Andreas</copyright>
     <license>GNU General Public License version 2 or later; see LICENSE.txt</license>
-    <version>6.0.0</version>
+    <version>7.0.0</version>
     <description>PLG_CONTENT_SOURCES_XML_DESCRIPTION</description>
     <namespace path="src">SuperSoft\Plugin\Content\Sources</namespace>
     <files>
@@ -34,6 +34,8 @@
                     <option value="h2">H2</option><option value="h3">H3</option><option value="h4">H4</option><option value="h5">H5</option><option value="div">DIV</option><option value="none">PLG_CONTENT_SOURCES_HEADING_TAG_NONE</option>
                 </field>
                 <field name="heading_class" type="text" default="" label="PLG_CONTENT_SOURCES_HEADING_CLASS_LABEL"/>
+                <field name="default_block_limit" type="number" default="50" min="0" max="500" step="1" required="true" label="PLG_CONTENT_SOURCES_DEFAULT_BLOCK_LIMIT" description="PLG_CONTENT_SOURCES_DEFAULT_LIMIT_DESC"/>
+                <field name="default_merged_limit" type="number" default="100" min="0" max="500" step="1" required="true" label="PLG_CONTENT_SOURCES_DEFAULT_MERGED_LIMIT" description="PLG_CONTENT_SOURCES_DEFAULT_LIMIT_DESC"/>
             </fieldset>
         </fields>
     </config>

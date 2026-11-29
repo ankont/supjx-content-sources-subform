@@ -9,7 +9,7 @@ use Joomla\Registry\Registry;
 /** Authenticated callers own authorization. Presentation always runs under public policy. */
 final class EmailPreview
 {
-    public static function render(array $config, string $mode): string
+    public static function render(array $config, string $mode): string|array
     {
         $app = Factory::getApplication(); $identity = $app->getIdentity();
         $fields = class_exists(\Joomla\Component\Fields\Administrator\Helper\FieldsHelper::class);
@@ -18,6 +18,7 @@ final class EmailPreview
             $app->loadIdentity(new User(0));
             if ($mode !== 'render') {
                 $resolver = new InlineRenderer(new Registry(), true);
+                if ($mode === 'matches') { return $resolver->matchingArticleIds($config); }
                 return $resolver->render($config, (object) ['id' => 0], $mode, 'preview');
             }
             $document = new Registry([

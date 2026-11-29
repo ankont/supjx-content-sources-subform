@@ -187,6 +187,17 @@ namespace {
     $category['filters']['order'] = 'created-asc'; $renderer->resolve($category);
     check(!str_contains(end(Factory::$db->queries), 'CASE a.catid'), 'Other order choices do not group categories');
     $category['filters']['limit'] = 1;
+    $taxonomy = InlineConfig::decode('{"version":2,"display":"separate","blocks":[{"type":"tags","filters":{"tags":[8,12],"categories":[19,14],"rules":{"tagMatch":"any","tagDescendants":true,"extraTags":[21,22],"extraMatch":"all","categoryDescendants":true,"hierarchy":"general","organization":"ordered"}}}]}');
+    $renderer->resolve($taxonomy['blocks'][0]);
+    $taxonomySql = end(Factory::$db->queries);
+    foreach (['r.id IN (8,12)', 't.id IN (21,22)', 'COUNT(DISTINCT t.id) = 2', 'r.lft <= t.lft', 'r.lft <= c.lft', 'r.lft ASC', 'WHEN 19 THEN 0 WHEN 14 THEN 1', 't.access IN (1,2)'] as $guard) {
+        check(str_contains($taxonomySql, $guard), 'Missing taxonomy rule: ' . $guard);
+    }
+    $taxonomy['blocks'][0]['filters']['rules']->organization = 'separate';
+    $taxonomy['blocks'][0]['filters']['rules']->hierarchy = 'specific';
+    $separate = $renderer->resolveBlocks($taxonomy, 'render', 100, false);
+    check(array_column(array_column($separate, 'group'), 'id') === [19,14], 'Separate groups preserve selection order');
+    check(str_contains(end(Factory::$db->queries), 'r.lft DESC') && str_contains(end(Factory::$db->queries), ') = 14'), 'Each list must match the unique category owner');
     check(count($renderer->resolve($category)) === 1 && count($renderer->resolve($category, true, null, false)) === 2, 'Merged candidate resolution ignores per-block limits');
     $category['filters']['order'] = 'ordering-asc';
     $renderer->resolve($category, true, 'ordering-asc', false);

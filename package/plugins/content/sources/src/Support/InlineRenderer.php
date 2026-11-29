@@ -165,6 +165,17 @@ final class InlineRenderer
         return empty($prepared['invalid']) && isset($prepared['items'][0]) ? $prepared['items'][0] : ['unavailable'=>true];
     }
 
+    public function matchingArticleIds(array $config): array
+    {
+        $ids = [];
+        foreach ($this->resolveBlocks($config, 'matches', InlineConfig::MAX_ITEMS, false) as $block) {
+            foreach ($block['items'] as $item) {
+                if (empty($item->sources_unavailable)) { $ids[(int) $item->id] = (int) $item->id; }
+            }
+        }
+        return array_values($ids);
+    }
+
     /** Shared data-only block selection/merge/order pipeline; no layouts or SmartBrowser calls. */
     public function resolveBlocks(array $config, string $mode = 'render', ?int $budget = null, bool $includeIntroductions = true): array
     {
@@ -174,7 +185,15 @@ final class InlineRenderer
         $commonOrder = $config['display'] === 'merged' && $config['ordering']['mode'] === 'global' && $mode !== 'list_manual' ? $config['ordering']['order'] : null;
         $sourceBlocks = (static function () use ($config) {
             foreach ($config['blocks'] as $blockIndex=>$source) {
-                if ($config['display'] === 'separate' && !empty($source['grouped']) && $source['type'] !== 'articles') {
+                $rules = (array) ($source['filters']['rules'] ?? []);
+                if ($config['display'] === 'separate' && ($rules['organization'] ?? '') === 'separate' && !empty($source['filters']['categories'])) {
+                    foreach (SelectionUsage::ids($source['filters']['categories']) as $index=>$id) {
+                        $copy = $source;
+                        $copy['groupCategory'] = $id;
+                        $copy['group'] = ['type'=>'categories', 'id'=>$id, 'index'=>$index, 'block_index'=>$blockIndex];
+                        yield $copy;
+                    }
+                } elseif ($config['display'] === 'separate' && !empty($source['grouped']) && !isset($rules['organization']) && $source['type'] !== 'articles') {
                     foreach ($source['filters'][$source['type']] as $index=>$selection) {
                         $copy = $source; $copy['filters'][$source['type']] = [$selection];
                         $copy['group'] = ['type'=>$source['type'], 'id'=>SelectionUsage::ids([$selection])[0], 'index'=>$index, 'block_index'=>$blockIndex];
@@ -183,6 +202,7 @@ final class InlineRenderer
                 } else { yield $source; }
             }
         })();
+        $renderedGroups = [];
         foreach ($sourceBlocks as $block) {
             if ($remaining <= 0 || $remainingBudget <= 0) { break; }
             $items = array_slice($this->resolve($block, $mode !== 'list_manual', $commonOrder, $config['display'] !== 'merged'), 0, min($remaining, $remainingBudget));
@@ -190,6 +210,11 @@ final class InlineRenderer
             $remainingBudget -= count($items);
             if ($budget === null) { self::$remainingItems -= count($items); }
             if ($items || $mode === 'list_manual') {
+                if (isset($block['groupCategory'])) {
+                    $index = $block['group']['block_index'];
+                    $block['firstVisibleGroup'] = !isset($renderedGroups[$index]);
+                    $renderedGroups[$index] = true;
+                }
                 $blocks[] = ['title' => $block['title'], 'layout' => $block['presentation']['layout'], 'items' => $items, 'filters' => $block['filters'],
                     ...(isset($block['group']) ? ['group'=>$block['group']] : []),
                     ...($includeIntroductions && self::$renderDepth <= 1 && self::$introductionDepth === 0 && !self::$embedded
@@ -219,6 +244,15 @@ final class InlineRenderer
         if (empty($block['showIntro']) || !in_array($block['type'], ['categories', 'tags'], true)) { return []; }
         $type = $block['type'];
         $ids = SelectionUsage::ids($block['filters'][$type]);
+        $rules = (array) ($block['filters']['rules'] ?? []);
+        if (isset($block['groupCategory'])) {
+            if ($type === 'categories' && ($rules['headers'] ?? 'first') === 'all') {
+                $ids = [$block['groupCategory']];
+            } elseif (empty($block['firstVisibleGroup'])) {
+                return [];
+            }
+        }
+        if (($rules['headers'] ?? '') === 'first') { $ids = array_slice($ids, 0, 1); }
         if (!$ids) { return []; }
         $levels = array_map('intval', ($this->publicOnly ? new User(0) : $this->app->getIdentity())->getAuthorisedViewLevels());
         $access = implode(',', $levels ?: [0]);
@@ -327,6 +361,7 @@ final class InlineRenderer
         }
         $tags = SelectionUsage::ids($block['filters']['tags']);
         $categories = SelectionUsage::ids($block['filters']['categories']);
+        $rules = (array) ($block['filters']['rules'] ?? []);
         $enabled = $block['type'] === 'categories' ? (bool) $categories : ($block['type'] === 'tags' && (bool) $tags);
         if ($includeAuto && $enabled) {
             $query = $this->baseQuery();
@@ -335,16 +370,30 @@ final class InlineRenderer
             $tagReader = $this->publicOnly ? new User(0) : $this->app->getIdentity();
             $tagLanguage = $strictTags && method_exists($this->app, 'getLanguageFilter') && $this->app->getLanguageFilter()
                 ? ' AND t.language IN (' . $this->db->quote('*') . ',' . $this->db->quote($this->app->getLanguage()->getTag()) . ')' : '';
-            if ($tags) { $query->where('a.id IN (SELECT m.content_item_id FROM ' . $this->db->quoteName('#__contentitem_tag_map')
+            if ($tags && !$rules) { $query->where('a.id IN (SELECT m.content_item_id FROM ' . $this->db->quoteName('#__contentitem_tag_map')
                 . ' AS m ' . ($strictTags ? ' INNER JOIN ' . $this->db->quoteName('#__tags') . ' AS t ON t.id = m.tag_id AND t.published = 1 AND t.access IN (' . implode(',', array_map('intval', $tagReader->getAuthorisedViewLevels()) ?: [0]) . ')' . $tagLanguage . ' ' : '')
                 . ' WHERE m.type_alias = ' . $this->db->quote('com_content.article') . ' AND m.tag_id IN (' . implode(',', $tags)
                 . ') GROUP BY m.content_item_id HAVING COUNT(DISTINCT m.tag_id) = ' . count($tags) . ')'); }
-            if ($block['filters']['categories']) {
-                $query->where('a.catid IN (' . implode(',', $categories) . ')');
+            if ($rules) {
+                $access = implode(',', array_map('intval', $tagReader->getAuthorisedViewLevels()) ?: [0]);
+                $language = method_exists($this->app, 'getLanguageFilter') && $this->app->getLanguageFilter()
+                    ? ' AND %s.language IN (' . $this->db->quote('*') . ',' . $this->db->quote($this->app->getLanguage()->getTag()) . ')' : '';
+                $this->matchTags($query, $tags, $rules['tagMatch'] ?? 'all', !empty($rules['tagDescendants']), $access, $language);
+                $this->matchTags($query, SelectionUsage::ids($rules['extraTags'] ?? []), $rules['extraMatch'] ?? 'all', !empty($rules['extraDescendants']), $access, $language);
             }
-            if ($orderOverride === null && $block['type'] === 'categories' && $block['filters']['order'] === 'ordering-asc') {
+            $categoryOwner = 'a.catid';
+            if ($categories && !empty($rules['categoryDescendants'])) {
+                $categoryOwner = $this->categoryOwner($categories, ($rules['hierarchy'] ?? 'specific') === 'general');
+            }
+            if (isset($block['groupCategory'])) {
+                $query->where($categoryOwner . ' = ' . (int) $block['groupCategory']);
+            } elseif ($categories) {
+                $query->where($categoryOwner . ' IN (' . implode(',', $categories) . ')');
+            }
+            if ($categories && $orderOverride === null && (($rules['organization'] ?? '') === 'ordered'
+                || (!isset($rules['organization']) && $block['type'] === 'categories' && $block['filters']['order'] === 'ordering-asc'))) {
                 $cases = []; foreach ($categories as $index => $id) { $cases[] = 'WHEN ' . $id . ' THEN ' . $index; }
-                $query->order('CASE a.catid ' . implode(' ', $cases) . ' ELSE ' . count($categories) . ' END ASC');
+                $query->order('CASE ' . $categoryOwner . ' ' . implode(' ', $cases) . ' ELSE ' . count($categories) . ' END ASC');
             }
             $query->order(self::sqlOrder($orderOverride ?? $block['filters']['order']));
             $automatic = RequestCache::remember(RequestCache::key('articles', [spl_object_id($this->db), (string) $query, null, $this->queryLimit]),
@@ -354,6 +403,33 @@ final class InlineRenderer
         $items = array_values($items);
         if ($orderOverride !== null) { $items = $this->sortItems($items, $orderOverride); }
         return array_slice($items, 0, !$applyLimit || $block['type'] === 'articles' ? InlineConfig::MAX_ITEMS : ($block['filters']['limit'] ?: InlineConfig::MAX_ITEMS));
+    }
+
+    private function matchTags($query, array $ids, string $match, bool $descendants, string $access, string $language): void
+    {
+        if (!$ids) { return; }
+        $table = $this->db->quoteName('#__tags');
+        $eligible = static fn(string $alias) => "$alias.published = 1 AND $alias.access IN ($access)"
+            . ($language !== '' ? sprintf($language, $alias) : '');
+        $from = ' FROM ' . $this->db->quoteName('#__contentitem_tag_map') . ' AS m INNER JOIN ' . $table . ' AS t ON t.id = m.tag_id';
+        $where = ' WHERE m.content_item_id = a.id AND m.type_alias = ' . $this->db->quote('com_content.article') . ' AND ' . $eligible('t');
+        $root = $descendants ? 'r.id' : 't.id';
+        if ($descendants) {
+            $from .= ' INNER JOIN ' . $table . ' AS r ON r.lft <= t.lft AND r.rgt >= t.rgt';
+            $where .= ' AND ' . $eligible('r')
+                . ' AND NOT EXISTS (SELECT 1 FROM ' . $table . ' AS ancestor WHERE ancestor.parent_id > 0 AND ancestor.lft <= t.lft AND ancestor.rgt >= t.rgt AND NOT (' . $eligible('ancestor') . '))';
+        }
+        $query->where('EXISTS (SELECT 1' . $from . $where . ' AND ' . $root . ' IN (' . implode(',', $ids) . ')'
+            . ($match === 'all' && count($ids) > 1 ? ' GROUP BY m.content_item_id HAVING COUNT(DISTINCT ' . $root . ') = ' . count($ids) : '') . ')');
+    }
+
+    private function categoryOwner(array $categories, bool $general): string
+    {
+        $query = $this->db->getQuery(true)->select('r.id')->from($this->db->quoteName('#__categories', 'r'))
+            ->where('r.id IN (' . implode(',', $categories) . ')')->where('r.lft <= c.lft')->where('r.rgt >= c.rgt')
+            ->where('r.extension = ' . $this->db->quote('com_content'))
+            ->order('r.lft ' . ($general ? 'ASC' : 'DESC'))->setLimit(1);
+        return '(' . $query . ')';
     }
 
     private function applyUsage(array $items, array $entries): array

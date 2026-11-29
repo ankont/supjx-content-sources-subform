@@ -196,7 +196,7 @@ export async function openBuilder(joomlaEditor, visualEditor = rawEditor(joomlaE
       }
     }
     if (original && !original.config) throw new Error(t('invalid'));
-    const builder = new SourcesBuilder(original?.config, !!original);
+    const builder = new SourcesBuilder(original?.config, !!original, null, () => getEditorPresentation(joomlaEditor));
     const result = await builder.open(); if (!result) return;
     const token = serialize(result);
     if (visual) {

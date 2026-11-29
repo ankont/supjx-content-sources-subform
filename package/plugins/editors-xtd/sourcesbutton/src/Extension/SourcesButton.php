@@ -92,10 +92,23 @@ final class SourcesButton extends CMSPlugin implements SubscriberInterface
         foreach ($usageCapabilities as $definition) {
             foreach ([$definition['label'], ...array_column($definition['options'] ?? [], 'label')] as $label) { $usageLabels[$label] = Text::_($label); }
         }
-        $keys = [...$keys, 'validationLimit', 'validationField', 'grouped'];
+        $keys = [...$keys, 'validationLimit', 'validationField', 'grouped', 'limitZero'];
+        $keys = [...$keys, 'displaySettings', 'listOrganization', 'legacyGrouping', 'common', 'ordered', 'separate', 'headerScope', 'first', 'all',
+            'hierarchyPreference', 'hierarchyHelp', 'specific', 'general', 'includeDescendants', 'tagMatch', 'any', 'tagFilter', 'categoryFilter', 'extraTagFilter', 'limitPerList', 'showCategoryDetails', 'showTagDetails', 'separateCategoryLists'];
         foreach (['Content', 'Email'] as $dependency) foreach (['Missing','Disabled','Restricted','PublicRequired','Unavailable','Incomplete'] as $status) { $keys[] = 'preview' . $dependency . $status; }
         foreach ($keys as $key) { $i18n[$key] = Text::_('PLG_EDITORSXTD_SOURCESBUTTON_INLINE_' . strtoupper(str_replace('-', '_', $key))); }
+        $i18n['categoryHeaderHelp'] = Text::_('PLG_EDITORSXTD_SOURCESBUTTON_INLINE_CATEGORYHEADERHELP');
+        $i18n['tagHeaderHelp'] = Text::_('PLG_EDITORSXTD_SOURCESBUTTON_INLINE_TAGHEADERHELP');
+        foreach (['matchingArticles', 'matchingLimit', 'matchingEmpty', 'previewLoading'] as $key) {
+            $i18n[$key] = Text::_('PLG_EDITORSXTD_SOURCESBUTTON_INLINE_' . strtoupper($key));
+        }
+        $contentParams = new Registry(PluginHelper::getPlugin('content', 'sources')->params ?? '');
+        $defaultLimit = static function (string $key, int $fallback) use ($contentParams): int {
+            $value = filter_var($contentParams->get($key, $fallback), FILTER_VALIDATE_INT, ['options' => ['min_range' => 0, 'max_range' => 500]]);
+            return $value === false ? $fallback : $value;
+        };
         $document->addScriptOptions('plg_editorsxtd_sourcesbutton.inline', [
+            'defaultLimits' => ['block' => $defaultLimit('default_block_limit', 50), 'merged' => $defaultLimit('default_merged_limit', 100)],
             'usageCapabilities'=>$usageCapabilities, 'usageLabels'=>$usageLabels,
             'previewMode' => $this->params->get('editor_preview_mode', 'placeholder'),
             'badgeLabel' => $this->params->get('badge_label', '') ?: 'Sources',
@@ -164,19 +177,24 @@ final class SourcesButton extends CMSPlugin implements SubscriberInterface
             $json = $app->getInput()->post->get('configuration', '', 'RAW');
             $config = InlineConfig::decode((string) $json);
             $mode = $app->getInput()->post->getCmd('mode', 'render');
-            if (!in_array($mode, ['list_manual', 'list_full', 'render'], true)) { throw new \InvalidArgumentException('Invalid preview mode.'); }
+            if (!in_array($mode, ['list_manual', 'list_full', 'render', 'matches'], true)) { throw new \InvalidArgumentException('Invalid preview mode.'); }
             if ($presentation === 'email') {
                 $stage = 'dependencies';
                 $code = PreviewDependency::check('newsletter', 'sourcesemail', true);
                 if ($code !== null) { return ['ok' => false, 'html' => '', 'code' => $code]; }
                 $stage = 'render';
-                return ['ok' => true, 'html' => EmailPreview::render($config, $mode), 'styles' => [],
+                $result = EmailPreview::render($config, $mode);
+                return ['ok' => true, 'html' => is_string($result) ? $result : '', 'styles' => [],
+                    ...($mode === 'matches' ? ['articleIds' => $result] : []),
                     'presentation' => 'email', 'purpose' => 'preview', 'mode' => $mode,
                     'renderer' => $mode === 'render' ? 'EmailRenderer' : 'InlineRendererSummary'];
             }
             $plugin = PluginHelper::getPlugin('content', 'sources');
             $stage = 'render';
             $renderer = new InlineRenderer(new Registry($plugin->params ?? ''));
+            if ($mode === 'matches') {
+                return ['ok' => true, 'html' => '', 'presentation' => 'site', 'articleIds' => $renderer->matchingArticleIds($config)];
+            }
             $html = $renderer->render($config, (object) ['id' => 0], $mode, 'preview');
             $styles = [];
             if (method_exists($app, 'getDocument')) {

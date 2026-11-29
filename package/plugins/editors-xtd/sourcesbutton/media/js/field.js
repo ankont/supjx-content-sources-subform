@@ -25,7 +25,7 @@ export function mountSourcesField(host, previewContext = null) {
   const icon = document.createElement('span'); icon.className = 'icon-eye'; icon.setAttribute('aria-hidden', 'true');
   preview.append(icon, document.createTextNode(' ' + labels.preview)); toolbar.append(preview);
   host.prepend(alert, surface); host.append(toolbar);
-  let builder, lastDraft, syncing = false, integrationFailed = false, destroyed = false, request, previewDialog, previewFrame;
+  let builder, lastDraft, syncing = false, integrationFailed = false, destroyed = false, request, previewDialog, previewFrame, previewSize;
   let contextEditor = previewContext?.editorId || null;
   let explicitPresentation = previewContext?.presentation == null ? null : validatePresentation(previewContext.presentation);
   const currentPresentation = () => explicitPresentation ?? getEditorPresentation(contextEditor);
@@ -41,7 +41,7 @@ export function mountSourcesField(host, previewContext = null) {
     return raw.trim() ? validate(JSON.parse(raw)) : newContainer();
   };
   const write = (config, force = false) => {
-    const next = config.blocks.length ? (serialize(config), JSON.stringify(validate(config))) : '';
+    const next = config.blocks.length ? serialize(config).slice('{sources:'.length, -1) : '';
     const draft = JSON.stringify(config);
     if (force || draft !== lastDraft) {
       lastDraft = draft;
@@ -68,7 +68,7 @@ export function mountSourcesField(host, previewContext = null) {
       }, onError: () => {
         integrationFailed = true; input.hidden = false; fallback.hidden = false; fallback.open = false;
         fail(labels.invalid);
-      } });
+      } }, currentPresentation);
       if (!input.value.trim()) builder.config.blocks = [];
       builder.mount(surface);
       if (!input.value.trim()) lastDraft = JSON.stringify(builder.config);
@@ -88,6 +88,7 @@ export function mountSourcesField(host, previewContext = null) {
   input.addEventListener('change', inputChanged);
   const closePreview = () => {
     request?.abort(); request = null;
+    previewSize?.destroy(); previewSize = null;
     if (previewDialog?.open) previewDialog.close();
     previewDialog?.remove(); previewDialog = null; previewFrame = null;
     preview.disabled = !builder?.config.blocks.length || !!builder?.pending;
@@ -102,14 +103,21 @@ export function mountSourcesField(host, previewContext = null) {
       const heading = document.createElement('header'), title = document.createElement('h2'), close = document.createElement('button');
       title.textContent = labels.preview; title.id = input.id + '-preview-title';
       previewDialog.setAttribute('aria-labelledby', title.id);
-      close.type = 'button'; close.className = 'btn btn-outline-secondary'; close.setAttribute('aria-label', labels.close);
+      close.type = 'button'; close.className = 'sources-command'; close.setAttribute('aria-label', labels.close); close.title = labels.close;
       const glyph = document.createElement('span'); glyph.className = 'icon-times'; glyph.setAttribute('aria-hidden', 'true'); close.append(glyph);
-      close.addEventListener('click', closePreview); heading.append(title, close);
+      const controls = document.createElement('div'); controls.className = 'sources-builder-window-controls';
+      const sizeButton = document.createElement('button'); sizeButton.type = 'button'; sizeButton.className = 'sources-command'; sizeButton.hidden = true;
+      const sizeIcon = document.createElement('span'); sizeIcon.className = 'fas fa-expand'; sizeIcon.setAttribute('aria-hidden', 'true');
+      sizeButton.append(sizeIcon); controls.append(sizeButton, close);
+      close.addEventListener('click', closePreview); heading.append(title, controls);
       previewFrame = document.createElement('iframe'); previewFrame.title = labels.preview;
       previewFrame.setAttribute('sandbox', 'allow-same-origin'); previewDialog.append(heading, previewFrame);
       previewDialog.addEventListener('cancel', event => { event.preventDefault(); closePreview(); });
       document.body.append(previewDialog); previewDialog.showModal();
       const currentDialog = previewDialog, frame = previewFrame;
+      void builder.prepareSize(currentDialog, sizeButton, 'sources.fieldPreviewMaximized').then(size => {
+        if (previewDialog === currentDialog) previewSize = size; else size?.destroy();
+      });
       const snapshot = JSON.stringify(validate(builder.config));
       const presentation = currentPresentation();
       const settings = { ...options(), presentation }, body = new URLSearchParams({ configuration: snapshot, mode: 'render', presentation });

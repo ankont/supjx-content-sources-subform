@@ -21,9 +21,10 @@ final class Sources extends CMSPlugin
             $article->text = InlineTokens::replace($article->text, static fn() => '');
             return;
         }
+        $maxDepth = max(1, (int) $this->params->get('contents_levels', 3)) + 2;
         if (!$app->isClient('site') || !in_array($context, ['com_content.article', 'com_content.category', 'com_content.featured'], true)
             || !is_object($article) || !isset($article->text) || !is_string($article->text)
-            || $app->getInput()->getCmd('layout') === 'edit' || $app->getInput()->getCmd('view') === 'form' || self::$renderDepth >= 3) {
+            || $app->getInput()->getCmd('layout') === 'edit' || $app->getInput()->getCmd('view') === 'form' || self::$renderDepth >= $maxDepth) {
             return;
         }
         self::$renderDepth++;
